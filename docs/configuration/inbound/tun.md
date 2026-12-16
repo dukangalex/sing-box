@@ -191,9 +191,7 @@ icon: material/new-box
   ],
   "inet6_route_exclude_address": [
     "fc00::/7"
-  ],
-  ...
-  // Listen Fields
+  ]
 }
 ```
 
@@ -269,13 +267,16 @@ How DNS is handled on the TUN interface.
 
 `hijack` adds the following on top of `native`:
 
-*On Linux*: DNS sent to addresses on the host's own interfaces (such as
-`127.0.0.53` or the host's LAN-side IP) is not hijacked.
+*On Linux*: DNS sent by the host itself to addresses on its own interfaces
+(such as `127.0.0.53` or the host's LAN-side IP) is not hijacked.
 
 - Without `auto_redirect`, port 53 traffic to directly-attached subnets is
-  also routed through the TUN.
+  also routed through the TUN. DNS sent by other devices to addresses on the
+  host's interfaces (such as LAN clients using the gateway's LAN-side IP as
+  their DNS server) is not hijacked.
 - With `auto_redirect`, port 53 traffic is redirected to
-  [`dns_address`](#dns_address).
+  [`dns_address`](#dns_address), including DNS sent by other devices to
+  addresses on the host's interfaces.
 
 *On Windows with [`strict_route`](#strict_route)*: port 53 traffic going
 through interfaces other than the TUN is blocked.
@@ -577,6 +578,9 @@ to customize the mapping and filtering behavior.
     Since 1.15.0, sing-tun uses its own TCP/IP stack, with substantial improvements over all previous
     implementations in peak performance, energy efficiency, and memory usage.
 
+    :material-alert: The `with_gvisor` [build tag](/installation/build-from-source/#build-tags) is no longer included by default;
+    configuring `gvisor` or `mixed` without it triggers a deprecation warning and falls back to sing-tun's own TCP/IP stack.
+
 !!! quote "Changes in sing-box 1.8.0"
 
     :material-delete-alert: The legacy LWIP stack has been deprecated and removed.
@@ -725,7 +729,3 @@ Hostnames that use the HTTP proxy.
 ### UDP NAT Fields
 
 See [UDP NAT Fields](/configuration/shared/udp-nat/) for details.
-
-### Listen Fields
-
-See [Listen Fields](/configuration/shared/listen/) for details.

@@ -65,8 +65,8 @@ type Client struct {
 
 func NewClient(options ClientOptions) (*Client, error) {
 	quicConfig := &quic.Config{
-		DisablePathMTUDiscovery:        !(runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android" || runtime.GOOS == "darwin"),
-		EnableDatagrams:                true,
+		DisablePathMTUDiscovery: !(runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android" || runtime.GOOS == "darwin"),
+		EnableDatagrams:         true,
 		// Legacy Hysteria v1 peers use a 1200-byte QUIC datagram frame limit.
 		// Advertise the same limit so they fragment oversized UDP replies.
 		MaxDatagramFrameSize:           1200,
@@ -251,14 +251,7 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
 			currentCtx = dialCtx
 			firstDial = false
 		}
-		udpConn, err := c.dialer.DialContext(currentCtx, "udp", serverAddr)
-		if err != nil {
-			return nil, err
-		}
-		if c.xplusPassword == "" {
-			return udpConn, nil
-		}
-		return NewXPlusClientConn(udpConn, []byte(c.xplusPassword)), nil
+		return c.dialer.DialContext(currentCtx, "udp", serverAddr)
 	}
 	var (
 		rawConn net.Conn
@@ -269,16 +262,17 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
 		if err != nil {
 			return nil, err
 		}
-		if c.xplusPassword != "" {
-			qtls.SetDesiredBufferSizes(rawConn)
-		}
 	} else {
 		rawConn, err = NewHopConn(dialFunc, c.serverAddr, c.serverPorts, c.hopInterval, 0)
 		if err != nil {
 			return nil, err
 		}
 	}
-	quicConn, err := qtls.Dial(ctx, rawConn, c.tlsConfig, c.quicConfig)
+	var codec quic.PacketCodec
+	if c.xplusPassword != "" {
+		codec = NewXPlusCodec([]byte(c.xplusPassword))
+	}
+	quicConn, err := qtls.Dial(ctx, rawConn, c.tlsConfig, c.quicConfig, codec)
 	if err != nil {
 		rawConn.Close()
 		return nil, err

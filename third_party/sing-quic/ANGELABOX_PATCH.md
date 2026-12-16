@@ -1,2 +1,6 @@
-Based on SagerNet/sing-quic commit 7e0a5869a5f49ed0a685143345dfda0448bbc708 (v0.7.2-0.20261020082049-7e0a5869a5f4).
+Based on SagerNet/sing-quic commit 2c66a5f5ee959edda3bd0b664f7fa927a329ad3c (v0.7.2-0.20261203141856-2c66a5f5ee95).
 Hysteria v1 client and server advertise a 1200-byte QUIC datagram frame limit for legacy peer compatibility.
+
+## Gate112 freeze decision (2026-12-16, isolated candidate only)
+- B (vendored serverConn atomic): INCLUDED in this isolated candidate. hysteria/service.go and hysteria2/service.go: serverConn.responseWritten changed from bool to atomic.Bool; HandshakeFailure/HandshakeSuccess/Write use CompareAndSwap(false,true) with the same serial semantics verified in Gate110. Reason: Gate110 concurrent test confirmed a type-level DATA RACE on responseWritten (hy1/hy2); standard Route path is serial and production reachability is not proven, so this is a type-level race fix, not a claimed production-path exploit. On every future vendored sync from upstream 2c66a5f5 this fork must be replayed/reconciled and re-registered here. Patch file: vendored-serverconn-atomic-gate110.patch (Gate110/Gate111 evidence).
+- This registration does NOT create a trusted immutable pin. No fork commit/tag was created in Gate112; this candidate is an isolated copy of local temporary snapshot b1c426b7bfd1c543a56e5c4abc14deadfdad02e6 plus the atomic patch above. Not for delivery/signing/release.

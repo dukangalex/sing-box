@@ -154,10 +154,22 @@ func newUDPPacketConn(ctx context.Context, quicConn *quic.Conn, udpStream bool, 
 	}
 }
 
+// ReaderMTU is the maximum reassembled UDP payload, not the QUIC wire MTU.
+func (c *udpPacketConn) ReaderMTU() int {
+	return 0xffff
+}
+
+// WriterMTU preserves full datagrams when copy helpers size the upstream read buffer.
+func (c *udpPacketConn) WriterMTU() int {
+	return 0xffff
+}
+
 func (c *udpPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
 	select {
 	case p := <-c.data:
-		_, err = buffer.ReadOnceFrom(p.data)
+		if p.data.Len() > 0 {
+			_, err = buffer.ReadOnceFrom(p.data)
+		}
 		destination = p.destination
 		p.releaseMessage()
 		return

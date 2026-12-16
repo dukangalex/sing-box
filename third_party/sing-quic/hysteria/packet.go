@@ -150,7 +150,9 @@ func newUDPPacketConn(ctx context.Context, quicConn *quic.Conn, onDestroy func()
 func (c *udpPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
 	select {
 	case p := <-c.data:
-		_, err = buffer.ReadOnceFrom(p.data)
+		if p.data.Len() > 0 {
+			_, err = buffer.ReadOnceFrom(p.data)
+		}
 		destination = M.ParseSocksaddrHostPort(p.host, p.port).Unwrap()
 		p.releaseMessage()
 		return

@@ -34,8 +34,8 @@ jobs:
           - windows-latest
           - macos-latest
         go:
-          - ~1.25
           - ~1.26
+          - ~1.27
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -49,6 +49,13 @@ jobs:
         run: |
           echo "BUILD_TAGS=$(cat release/DEFAULT_BUILD_TAGS_OTHERS)" >> "$GITHUB_ENV"
           echo "LDFLAGS_SHARED=$(cat release/LDFLAGS)" >> "$GITHUB_ENV"
+      - name: Test vendored sing-quic UDP regressions
+        if: matrix.os == 'ubuntu-latest' && matrix.go == '~1.26'
+        working-directory: third_party/sing-quic
+        env:
+          GOWORK: "off"
+          GOFLAGS: -mod=readonly
+        run: go test -race -count=1 ./hysteria ./hysteria2 ./tuic
       - name: Test (unix)
         if: matrix.os != 'windows-latest'
         run: go test -v -exec sudo -tags "$BUILD_TAGS" -ldflags "$LDFLAGS_SHARED" ./...

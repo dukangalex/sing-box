@@ -32,7 +32,8 @@ func (o *fallbackPacketCounter) ListenPacket(context.Context, M.Socksaddr) (net.
 func TestURLTestDoesNotFallbackAfterChainUDPRefusal(t *testing.T) {
 	selected := &chainPacketGuard{chain.Outbound{Adapter: outbound.NewAdapter(C.TypeChain, "chosen-chain", nil, nil)}}
 	fallback := &fallbackPacketCounter{stubOutbound: stubOutbound{tag: "different-exit", nets: []string{N.NetworkUDP}}}
-	g := &URLTestGroup{selectedOutboundUDP: selected, outbounds: []adapter.Outbound{selected, fallback}}
+	g := &URLTestGroup{outbounds: []adapter.Outbound{selected, fallback}}
+	g.selectedOutboundUDP.Store(selected)
 	// This regression isolates connection fallback, not background URL probes.
 	g.checking.Store(true)
 	s := &URLTest{ctx: context.Background(), group: g, logger: log.NewNOPFactory().Logger()}
@@ -44,7 +45,7 @@ func TestURLTestDoesNotFallbackAfterChainUDPRefusal(t *testing.T) {
 	if !errors.Is(err, adapter.ErrOutboundPolicyDenied) {
 		t.Error("chain UDP denial must reach caller")
 	}
-	if g.selectedOutboundUDP != selected {
+	if g.selectedOutboundUDP.Load() != selected {
 		t.Error("policy denial must not forget the selected chain")
 	}
 	if fallback.calls != 0 {
@@ -62,14 +63,15 @@ func TestURLTestDialDoesNotFallbackAfterChainUDPRefusal(t *testing.T) {
 		t.Run(network, func(t *testing.T) {
 			selected := &chainPacketGuard{chain.Outbound{Adapter: outbound.NewAdapter(C.TypeChain, "chosen-chain", nil, nil)}}
 			fallback := &fallbackPacketCounter{stubOutbound: stubOutbound{tag: "different-exit", nets: []string{N.NetworkUDP}}}
-			g := &URLTestGroup{selectedOutboundUDP: selected, outbounds: []adapter.Outbound{selected, fallback}}
+			g := &URLTestGroup{outbounds: []adapter.Outbound{selected, fallback}}
+			g.selectedOutboundUDP.Store(selected)
 			g.checking.Store(true)
 			s := &URLTest{ctx: context.Background(), group: g, logger: log.NewNOPFactory().Logger()}
 			_, err := s.dialFirstAvailable(context.Background(), network, N.NetworkUDP, M.Socksaddr{})
 			if !errors.Is(err, adapter.ErrOutboundPolicyDenied) {
 				t.Errorf("policy denial missing: %v", err)
 			}
-			if g.selectedOutboundUDP != selected {
+			if g.selectedOutboundUDP.Load() != selected {
 				t.Error("policy denial must not forget the selected chain")
 			}
 			if fallback.calls != 0 {

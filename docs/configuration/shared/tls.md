@@ -428,6 +428,8 @@ Available values:
 One of `client_certificate`, `client_certificate_path`, `client_certificate_sha256`, or `client_certificate_public_key_sha256` is required
 if this option is set to `verify-if-given`, or `require-and-verify`.
 
+When a client certificate or public-key pin is configured, `request` and `require-any` are rejected because they do not verify certificates. Use `verify-if-given` or `require-and-verify`.
+
 #### client_certificate
 
 !!! question "Since sing-box 1.13.0"

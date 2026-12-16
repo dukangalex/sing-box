@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/quic-go"
@@ -157,53 +158,33 @@ func (s *Service[U]) UpdateUsers(userList []U, passwordList []string) {
 }
 
 func (s *Service[U]) Start(conn net.PacketConn) error {
-	if s.realmServer != nil {
-		return s.startWithRealm(conn)
-	}
-	if s.geckoPassword != "" {
-		conn = NewGeckoConn(conn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-	} else if s.salamanderPassword != "" {
-		conn = NewSalamanderConn(conn, []byte(s.salamanderPassword))
-	}
 	err := qtls.ConfigureHTTP3(s.tlsConfig)
 	if err != nil {
 		return err
 	}
-	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
-	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
-		DisableVersionNegotiationPackets: obfsEnabled,
-		StatelessReset:                   !obfsEnabled,
-	})
+	var options qtls.ListenOptions
+	if s.geckoPassword != "" {
+		options.PacketCodec = NewGeckoCodec([]byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
+	} else if s.salamanderPassword != "" {
+		options.PacketCodec = NewSalamanderCodec([]byte(s.salamanderPassword))
+	}
+	options.DisableVersionNegotiationPackets = options.PacketCodec != nil
+	options.StatelessReset = options.PacketCodec == nil
+	var (
+		transport *quic.Transport
+		punchConn *realm.PunchPacketConn
+	)
+	if s.realmServer != nil {
+		punchConn = realm.NewPunchPacketConn(conn)
+		options.PacketInterceptor = punchConn.InterceptPacket
+		options.Transport = &transport
+	}
+	listener, err := qtls.Listen(conn, s.tlsConfig, s.quicConfig, options)
 	if err != nil {
 		return err
 	}
-	s.quicListener = listener
-	go s.loopConnections(listener)
-	return nil
-}
-
-func (s *Service[U]) startWithRealm(conn net.PacketConn) error {
-	punchConn, err := s.realmServer.Start(s.ctx, conn)
-	if err != nil {
-		return E.Cause(err, "start realm server")
-	}
-	var quicConn net.PacketConn = punchConn
-	if s.geckoPassword != "" {
-		quicConn = NewGeckoConn(quicConn, []byte(s.geckoPassword), s.geckoMinPacketSize, s.geckoMaxPacketSize)
-	} else if s.salamanderPassword != "" {
-		quicConn = NewSalamanderConn(quicConn, []byte(s.salamanderPassword))
-	}
-	err = qtls.ConfigureHTTP3(s.tlsConfig)
-	if err != nil {
-		return E.Errors(err, s.realmServer.Close())
-	}
-	obfsEnabled := s.geckoPassword != "" || s.salamanderPassword != ""
-	listener, err := qtls.ListenWithOptions(quicConn, s.tlsConfig, s.quicConfig, qtls.ListenOptions{
-		DisableVersionNegotiationPackets: obfsEnabled,
-		StatelessReset:                   !obfsEnabled,
-	})
-	if err != nil {
-		return E.Errors(err, s.realmServer.Close())
+	if s.realmServer != nil {
+		s.realmServer.Start(s.ctx, punchConn, transport)
 	}
 	s.quicListener = listener
 	go s.loopConnections(listener)
@@ -391,24 +372,22 @@ func (s *serverSession[U]) closeWithError(err error) {
 
 type serverConn struct {
 	*quic.Stream
-	responseWritten bool
+	responseWritten atomic.Bool
 }
 
 func (c *serverConn) HandshakeFailure(err error) error {
-	if c.responseWritten {
+	if !c.responseWritten.CompareAndSwap(false, true) {
 		return os.ErrInvalid
 	}
-	c.responseWritten = true
 	buffer := protocol.WriteTCPResponse(false, err.Error(), nil)
 	defer buffer.Release()
 	return common.Error(c.Stream.Write(buffer.Bytes()))
 }
 
 func (c *serverConn) HandshakeSuccess() error {
-	if c.responseWritten {
+	if !c.responseWritten.CompareAndSwap(false, true) {
 		return nil
 	}
-	c.responseWritten = true
 	buffer := protocol.WriteTCPResponse(true, "", nil)
 	defer buffer.Release()
 	return common.Error(c.Stream.Write(buffer.Bytes()))
@@ -420,8 +399,7 @@ func (c *serverConn) Read(p []byte) (n int, err error) {
 }
 
 func (c *serverConn) Write(p []byte) (n int, err error) {
-	if !c.responseWritten {
-		c.responseWritten = true
+	if c.responseWritten.CompareAndSwap(false, true) {
 		buffer := protocol.WriteTCPResponse(true, "", p)
 		defer buffer.Release()
 		_, err = c.Stream.Write(buffer.Bytes())

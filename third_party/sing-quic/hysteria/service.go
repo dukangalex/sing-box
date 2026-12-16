@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/quic-go"
@@ -60,8 +61,8 @@ type Service[U comparable] struct {
 
 func NewService[U comparable](options ServiceOptions) (*Service[U], error) {
 	quicConfig := &quic.Config{
-		DisablePathMTUDiscovery:        !(runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android" || runtime.GOOS == "darwin"),
-		EnableDatagrams:                !options.UDPDisabled,
+		DisablePathMTUDiscovery: !(runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android" || runtime.GOOS == "darwin"),
+		EnableDatagrams:         !options.UDPDisabled,
 		// Legacy Hysteria v1 peers use a 1200-byte QUIC datagram frame limit.
 		// Advertise the same limit so they fragment oversized UDP requests.
 		MaxDatagramFrameSize:           1200,
@@ -109,10 +110,11 @@ func (s *Service[U]) UpdateUsers(userList []U, passwordList []string) {
 }
 
 func (s *Service[U]) Start(conn net.PacketConn) error {
+	var options qtls.ListenOptions
 	if s.xplusPassword != "" {
-		conn = NewXPlusPacketConn(conn, []byte(s.xplusPassword))
+		options.PacketCodec = NewXPlusCodec([]byte(s.xplusPassword))
 	}
-	listener, err := qtls.Listen(conn, s.tlsConfig, s.quicConfig)
+	listener, err := qtls.Listen(conn, s.tlsConfig, s.quicConfig, options)
 	if err != nil {
 		return err
 	}
@@ -313,14 +315,13 @@ func (s *serverSession[U]) closeWithError0(errorCode int, err error) {
 
 type serverConn struct {
 	*quic.Stream
-	responseWritten bool
+	responseWritten atomic.Bool
 }
 
 func (c *serverConn) HandshakeFailure(err error) error {
-	if c.responseWritten {
+	if !c.responseWritten.CompareAndSwap(false, true) {
 		return os.ErrInvalid
 	}
-	c.responseWritten = true
 	return WriteServerResponse(c.Stream, ServerResponse{
 		OK:      false,
 		Message: err.Error(),
@@ -328,10 +329,9 @@ func (c *serverConn) HandshakeFailure(err error) error {
 }
 
 func (c *serverConn) HandshakeSuccess() error {
-	if c.responseWritten {
+	if !c.responseWritten.CompareAndSwap(false, true) {
 		return nil
 	}
-	c.responseWritten = true
 	return WriteServerResponse(c.Stream, ServerResponse{
 		OK: true,
 	})
@@ -343,8 +343,7 @@ func (c *serverConn) Read(p []byte) (n int, err error) {
 }
 
 func (c *serverConn) Write(p []byte) (n int, err error) {
-	if !c.responseWritten {
-		c.responseWritten = true
+	if c.responseWritten.CompareAndSwap(false, true) {
 		err = WriteServerResponse(c.Stream, ServerResponse{
 			OK: true,
 		})

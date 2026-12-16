@@ -193,9 +193,7 @@ icon: material/new-box
   ],
   "inet6_route_exclude_address": [
     "fc00::/7"
-  ],
-  
-  ... // 监听字段
+  ]
 }
 ```
 
@@ -273,11 +271,11 @@ TUN 接口上 DNS 的处理方式。
 
 `hijack` 在 `native` 之上额外执行：
 
-*Linux*：发往本机接口地址（如 `127.0.0.53` 或本机 LAN 接口 IP）的 DNS 不会被劫持。
+*Linux*：本机发往自身接口地址（如 `127.0.0.53` 或本机 LAN 接口 IP）的 DNS 不会被劫持。
 
-- 未启用 `auto_redirect` 时：发往直连子网的 53 端口流量也会经由 TUN 路由。
+- 未启用 `auto_redirect` 时：发往直连子网的 53 端口流量也会经由 TUN 路由。其他设备发往本机接口地址的 DNS（如以网关 LAN 接口 IP 作为 DNS 服务器的局域网客户端）不会被劫持。
 - 启用 `auto_redirect` 时：53 端口流量被重定向至
-  [`dns_address`](#dns_address)。
+  [`dns_address`](#dns_address)，包括其他设备发往本机接口地址的 DNS。
 
 *Windows 启用 [`strict_route`](#strict_route) 时*：阻止经由非 TUN 接口的 53 端口流量。
 
@@ -563,6 +561,9 @@ TUN 接口上 DNS 的处理方式。
 
     自 1.15.0 起，sing-tun 使用自有 TCP/IP stack，极限性能、能效以及内存占用均大幅领先于所有旧实现。
 
+    :material-alert: `with_gvisor` [构建标记](/zh/installation/build-from-source/#构建标记)已不再默认启用；
+    未包含该构建标记时配置 `gvisor` 或 `mixed` 将触发废弃警告并自动回退至 sing-tun 自有的 TCP/IP stack。
+
 !!! quote "sing-box 1.8.0 中的更改"
 
     :material-delete-alert: 旧的 LWIP 栈已被弃用并移除。
@@ -711,7 +712,3 @@ TCP/IP 栈。
 ### UDP NAT 字段
 
 参阅 [UDP NAT 字段](/zh/configuration/shared/udp-nat/)。
-
-### 监听字段
-
-参阅 [监听字段](/zh/configuration/shared/listen/)。

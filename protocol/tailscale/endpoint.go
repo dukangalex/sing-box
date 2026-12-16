@@ -86,6 +86,7 @@ type Endpoint struct {
 	network           adapter.NetworkManager
 	platformInterface adapter.PlatformInterface
 	detour            string
+	binding           systemBinding
 	server            *tsnet.Server
 	stack             *tun.Go
 	returnAccess      sync.Mutex
@@ -115,6 +116,7 @@ type Endpoint struct {
 	onDemand          bool
 	suspendAccess     sync.Mutex
 	idleRequested     atomic.Bool
+	suspendPending    atomic.Bool
 	resumeDone        chan struct{}
 	resumePending     atomic.Bool
 	suspended         atomic.Bool
@@ -241,11 +243,11 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 	return tailscaleEndpoint, nil
 }
 
-func (t *Endpoint) References() []string {
+func (t *Endpoint) References() ([]string, []string) {
 	if t.detour == "" {
-		return nil
+		return nil, nil
 	}
-	return []string{t.detour}
+	return []string{t.detour}, nil
 }
 
 func (t *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
@@ -276,6 +278,7 @@ func (t *Endpoint) start(scope *adapter.Scope) error {
 	if err != nil {
 		return err
 	}
+	t.binding = binding
 	t.server.ControlFunc = binding.control
 	t.server.ListenPacketFunc = binding.listenPacket
 	t.server.DefaultRouteFunc = binding.defaultRoute
@@ -332,6 +335,11 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 		return err
 	}
 	scope.Add(t.server.Close)
+	unwatch := t.binding.watch(t.server.Sys().NetMon.Get())
+	scope.Add(func() error {
+		unwatch()
+		return nil
+	})
 	localBackend := t.server.ExportLocalBackend()
 	t.localBackend.Store(localBackend)
 	scope.Add(func() error {
@@ -420,32 +428,31 @@ func (t *Endpoint) watchState(ctx context.Context) {
 			}
 			status := localBackend.StatusWithoutPeers()
 			running = status.BackendState == ipn.Running.String()
+			if status.AuthURL != reportedAuthURL {
+				reportedAuthURL = status.AuthURL
+				if reportedAuthURL != "" {
+					t.logger.Info("Waiting for authentication: ", reportedAuthURL)
+					if t.platformInterface != nil && t.platformInterface.UsePlatformNotification() {
+						err := t.platformInterface.SendNotification(&adapter.Notification{
+							Identifier: "tailscale-authentication",
+							TypeName:   "Tailscale Authentication Notifications",
+							TypeID:     10,
+							Title:      "Tailscale Authentication",
+							Body:       F.ToString("Tailscale outbound[", t.Tag(), "] is waiting for authentication."),
+							OpenURL:    reportedAuthURL,
+						})
+						if err != nil {
+							t.logger.Error("send authentication notification: ", err)
+						}
+					}
+				}
+			}
 			switch status.BackendState {
 			case ipn.NoState.String(), ipn.NeedsLogin.String():
 				if t.exitNode != "" {
 					exitNodePending = true
 				}
-				authURL := status.AuthURL
-				if authURL == "" || authURL == reportedAuthURL {
-					return true
-				}
-				reportedAuthURL = authURL
-				t.logger.Info("Waiting for authentication: ", authURL)
-				if t.platformInterface != nil && t.platformInterface.UsePlatformNotification() {
-					err := t.platformInterface.SendNotification(&adapter.Notification{
-						Identifier: "tailscale-authentication",
-						TypeName:   "Tailscale Authentication Notifications",
-						TypeID:     10,
-						Title:      "Tailscale Authentication",
-						Body:       F.ToString("Tailscale outbound[", t.Tag(), "] is waiting for authentication."),
-						OpenURL:    authURL,
-					})
-					if err != nil {
-						t.logger.Error("send authentication notification: ", err)
-					}
-				}
 			case ipn.Running.String():
-				reportedAuthURL = ""
 				if exitNodePending {
 					tryApplyExitNode()
 				}
@@ -594,6 +601,17 @@ func (t *Endpoint) Logout(ctx context.Context) error {
 	return nil
 }
 
+func (t *Endpoint) Reauthenticate(ctx context.Context) error {
+	if !t.started.Load() {
+		return E.New("Tailscale is not ready yet")
+	}
+	err := t.server.ExportLocalBackend().StartLoginInteractive(ctx)
+	if err != nil {
+		return E.Cause(err, "start interactive login")
+	}
+	return nil
+}
+
 func (t *Endpoint) MultiplexEnabled() bool {
 	return true
 }
@@ -613,10 +631,14 @@ func (t *Endpoint) OnDemand() bool {
 }
 
 func (t *Endpoint) SetKeepIdleConnections(keep bool) {
-	t.idleRequested.Store(!keep)
+	wasIdleRequested := t.idleRequested.Swap(!keep)
 	if !keep {
 		t.suspendAccess.Lock()
-		t.suspendLocked()
+		if t.resumeDone == nil {
+			t.suspendLocked()
+		} else if !wasIdleRequested {
+			t.suspendPending.Store(true)
+		}
 		t.suspendAccess.Unlock()
 		return
 	}
@@ -637,11 +659,11 @@ func (t *Endpoint) requestResume() {
 }
 
 func (t *Endpoint) suspendIfRequested() {
-	if !t.idleRequested.Load() {
+	if !t.suspendPending.Load() {
 		return
 	}
 	t.suspendAccess.Lock()
-	if t.idleRequested.Load() {
+	if t.suspendPending.Load() && t.idleRequested.Load() {
 		t.suspendLocked()
 	}
 	t.suspendAccess.Unlock()
@@ -653,8 +675,10 @@ func (t *Endpoint) suspendLocked() {
 	}
 	localBackend := t.localBackend.Load()
 	if localBackend == nil || localBackend.State() != ipn.Running {
+		t.suspendPending.Store(true)
 		return
 	}
+	t.suspendPending.Store(false)
 	_, err := localBackend.EditPrefs(&ipn.MaskedPrefs{
 		Prefs:          ipn.Prefs{WantRunning: false},
 		WantRunningSet: true,
@@ -667,7 +691,6 @@ func (t *Endpoint) suspendLocked() {
 }
 
 func (t *Endpoint) resume(ctx context.Context) error {
-	t.idleRequested.Store(false)
 	if !t.suspended.Load() {
 		return nil
 	}
@@ -724,7 +747,7 @@ func (t *Endpoint) awaitRunning(localBackend *ipnlocal.LocalBackend, resumeDone 
 	t.resumeDone = nil
 	if running {
 		t.suspended.Store(false)
-		if t.idleRequested.Load() {
+		if t.suspendPending.Load() && t.idleRequested.Load() {
 			t.suspendLocked()
 		}
 	} else {
@@ -1027,7 +1050,7 @@ func (t *peerDNSQueryHandler) HandlePeerDNSQuery(ctx context.Context, query []by
 		}
 		return nil, err
 	}
-	compressedResponse := *response
+	compressedResponse := response.Copy()
 	compressedResponse.Compress = true
 	return compressedResponse.Pack()
 }
